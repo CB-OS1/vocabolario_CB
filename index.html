@@ -7,6 +7,15 @@
   Hinweis: APP_VERSION und dieser Changelog-Kommentar gab es bisher noch
   nicht in dieser Datei -- ab V16 neu eingeführt, rückwirkend kurz notiert.
 
+  V34: Neues Blatt "config" in der Vokabel-xlsx: wird nie als Deck importiert.
+       Spalte A listet Namen von Blättern, die statt als Karteikarten als
+       Tabelle (Spreadsheet) angezeigt werden -- erste Zeile (Überschriften)
+       beim Scrollen fixiert, bei vielen Spalten auch horizontal scrollbar.
+       Kachel im Deck-Menü zeigt "Tabelle · N Zeilen"; Klick öffnet direkt
+       die Tabelle (keine Richtungs-/Sortierauswahl). Tabellen-Decks sind
+       Objekte {tabelle:true, zeilen:[...]}, normale Decks bleiben Arrays --
+       alte gespeicherte Dateien funktionieren weiter. Mit Node an der
+       Beispieldatei grammatica_V2.1.xlsx durchgetestet.
   V33: (1) Hat ein Wort in der xlsx eigene Übersetzungen (uebersetzung_de UND
        uebersetzung_it), entfällt bei Verben die kuratierte Beispielsatz-Seite;
        ohne eigene Übersetzung bleibt sie wie bisher. maxZustandFuer und die
@@ -464,6 +473,32 @@
     font-size:15px;
     color: var(--mare);
   }
+
+  /* V34: Tabellen-Deck (Spreadsheet-Ansicht aus dem config-Blatt) */
+  .tabelle-wrapper{
+    max-height: 70vh;
+    overflow: auto;
+    width: 100%;
+    border: 1.5px solid var(--inchiostro);
+    border-radius: 12px;
+    background: var(--carta);
+    text-align: left;
+  }
+  .tabelle-sheet{ border-collapse: collapse; font-size: 13px; width: 100%; }
+  .tabelle-sheet th{
+    position: sticky; top: 0; z-index: 1;
+    font-family:'Fraunces', serif; font-weight:600; text-align:left;
+    padding: 9px 12px; white-space: nowrap;
+    color: var(--carta); background: var(--mare);
+    border-bottom: 2px solid var(--inchiostro);
+  }
+  .tabelle-sheet td{
+    padding: 7px 12px; vertical-align: top; white-space: pre-wrap;
+    min-width: 90px;
+    border-bottom: 1px solid rgba(92,26,26,0.15);
+    border-right: 1px solid rgba(92,26,26,0.08);
+  }
+  .tabelle-sheet tr:nth-child(even) td{ background: rgba(161,51,47,0.05); }
 
   /* Tabellenansicht (Liste) */
   .liste-wrapper{
@@ -1697,7 +1732,7 @@ function gibBeispiel(v, sprache){
 // Referenz für den Changelog-Kommentar am Dateikopf und wird beim Start in
 // die Konsole geschrieben -- praktisch, um im Browser (F12) schnell zu
 // sehen, welche Version gerade tatsächlich deployed/geladen ist.
-const APP_VERSION = 'V33';
+const APP_VERSION = 'V34';
 
 let AKTIVE_DATEI = null;  // { blattname: [ {it,de,kat,typ}, ... ], ... } — alle Decks der zuletzt geladenen xlsx
 let DECK_NAME = null;     // Name des aktuell gewählten Arbeitsblatts/Decks
@@ -1916,7 +1951,7 @@ function zeigeDeckAuswahl(){
   const kacheln = namen.map(n => `
     <div class="niveau-btn eigene" data-deck="${n.replace(/"/g,'&quot;')}">
       <span class="label">${n}</span>
-      <span class="desc">${AKTIVE_DATEI[n].length} Vokabeln</span>
+      <span class="desc">${istTabellenDeck(AKTIVE_DATEI[n]) ? 'Tabelle · ' + (AKTIVE_DATEI[n].zeilen.length - 1) + ' Zeilen' : AKTIVE_DATEI[n].length + ' Vokabeln'}</span>
     </div>
   `).join('');
 
@@ -2196,12 +2231,54 @@ function ladeSheetJSBibliothek(){
   });
 }
 
+// V34: Liest das Blatt "config" einer Vokabel-xlsx: alle nicht-leeren Zellen
+// in Spalte A sind Blattnamen (Groß-/Kleinschreibung und Leerzeichen egal).
+// Gibt ein Set kleingeschriebener Namen zurück -- ein Set, weil wir später
+// nur fragen "ist dieser Name enthalten?" (set.has() ist dafür gemacht).
+// Gibt es kein config-Blatt, ist das Set leer und alles läuft wie bisher.
+function leseTabellenNamenAusConfig(wb){
+  const namen = new Set();
+  const configName = wb.SheetNames.find(n => n.trim().toLowerCase() === 'config');
+  if(!configName) return namen;
+  const zeilen = XLSX.utils.sheet_to_json(wb.Sheets[configName], {header:1, defval:''});
+  for(const z of zeilen){
+    const name = (z[0] ?? '').toString().trim().toLowerCase();
+    if(name) namen.add(name);
+  }
+  return namen;
+}
+
+// V34: Rohdaten eines Blatts -> Tabellen-Deck { tabelle:true, zeilen:[[...]] }.
+// Die erste nicht-leere Zeile ist die Kopfzeile. Alles wird zu Text, leere
+// Zeilen/Spalten am Rand werden abgeschnitten. Das "tabelle:true"-Flag
+// unterscheidet das Deck von normalen Vokabel-Decks (die sind Arrays).
+function baueTabellenDeck(rohZeilen){
+  let zeilen = rohZeilen.map(z => z.map(c => (c ?? '').toString()));
+  const leer = z => z.every(c => c.trim() === '');
+  while(zeilen.length && leer(zeilen[0])) zeilen.shift();
+  while(zeilen.length && leer(zeilen[zeilen.length-1])) zeilen.pop();
+  if(zeilen.length === 0) return null;
+  let breite = 0;
+  zeilen.forEach(z => { for(let i = z.length-1; i >= 0; i--){ if(z[i].trim() !== ''){ breite = Math.max(breite, i+1); break; } } });
+  zeilen = zeilen.map(z => { const r = z.slice(0, breite); while(r.length < breite) r.push(''); return r; });
+  return { tabelle:true, zeilen };
+}
+
+function istTabellenDeck(deck){
+  return !!deck && !Array.isArray(deck) && deck.tabelle === true;
+}
+
 // Gemeinsame Kernlogik: fertiges Workbook (von XLSX.read()) -> Deck-Struktur.
 // Genutzt sowohl vom Datei-Upload (_parseWorkbook) als auch vom GitHub-Import
 // (ladeVokabelDateiVonGithub), damit die Umwandlung nur an einer Stelle steht.
 function deckAusWorkbook(wb){
   const decks = {};
+  // V34: Ein Blatt namens "config" wird nie importiert. Es enthält in
+  // Spalte A die Namen der Blätter, die NICHT als Karteikarten-Deck, sondern
+  // als Tabelle (Spreadsheet-Ansicht) dargestellt werden sollen.
+  const tabellenNamen = leseTabellenNamenAusConfig(wb);
   for(const blattname of wb.SheetNames){
+    if(blattname.trim().toLowerCase() === 'config') continue;
     // Ein Arbeitsblatt namens "Anleitung" ist reiner Hinweistext für den
     // Nutzer, kein Vokabel-Deck -- wird komplett übersprungen, BEVOR
     // überhaupt versucht wird, es zu parsen. Das verhindert zuverlässig
@@ -2212,6 +2289,11 @@ function deckAusWorkbook(wb){
     if(blattname.trim().toLowerCase() === 'anleitung') continue;
     const ws = wb.Sheets[blattname];
     const zeilen = XLSX.utils.sheet_to_json(ws, {header:1, defval:''});
+    if(tabellenNamen.has(blattname.trim().toLowerCase())){
+      const tabelle = baueTabellenDeck(zeilen);
+      if(tabelle) decks[blattname] = tabelle;
+      continue;
+    }
     const eintraege = parseSheet(zeilen);
     if(eintraege.length > 0) decks[blattname] = eintraege;
   }
@@ -2294,7 +2376,43 @@ async function ladeVokabelDateiVonGithub(dateiname){
 
 function waehleDeck(name){
   DECK_NAME = name;
+  // V34: Tabellen-Decks (aus dem config-Blatt) haben keine Karteikarten --
+  // direkt die Tabellenansicht zeigen, ohne Richtungs-/Sortierauswahl.
+  if(name !== WIEDERVORLAGE_DECK && istTabellenDeck(AKTIVE_DATEI[name])){
+    zeigeTabellenAnsicht(name);
+    return;
+  }
   zeigeRichtungsAuswahl();
+}
+
+// V34: Zeigt ein Blatt als Spreadsheet. Die erste Zeile ist die Kopfzeile
+// und bleibt per "position: sticky; top: 0" beim Scrollen oben fixiert. Das
+// funktioniert, weil .tabelle-wrapper der Scroll-Container ist (overflow:auto):
+// sticky haftet immer am nächsten scrollenden Vorfahren. Bei vielen Spalten
+// scrollt der Wrapper auch horizontal.
+function zeigeTabellenAnsicht(name){
+  resetRow.style.display = 'none';
+  untertitelText.textContent = `Tabelle · ${name}`;
+  const zeilen = AKTIVE_DATEI[name].zeilen;
+  const kopf = zeilen[0].map(c => `<th>${zellenTextHTML(c)}</th>`).join('');
+  const koerper = zeilen.slice(1).map(z =>
+    `<tr>${z.map(c => `<td>${zellenTextHTML(c)}</td>`).join('')}</tr>`
+  ).join('');
+  stage.innerHTML = `
+    <div class="niveau-screen" style="max-width:none; width:100%;">
+      <div class="niveau-frage">${zellenTextHTML(name)}</div>
+      <div class="tabelle-wrapper">
+        <table class="tabelle-sheet">
+          <thead><tr>${kopf}</tr></thead>
+          <tbody>${koerper}</tbody>
+        </table>
+      </div>
+      <div style="margin-top:16px;">
+        <button id="btnTabelleZurueck" style="box-shadow:3px 3px 0 var(--inchiostro); font-size:13px; padding:10px 0;">← Zurück</button>
+      </div>
+    </div>
+  `;
+  document.getElementById('btnTabelleZurueck').onclick = () => zeigeDeckAuswahl();
 }
 
 function zeigeRichtungsAuswahl(){
